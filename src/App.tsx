@@ -15,7 +15,8 @@ import { TitleBar } from "./components/TitleBar";
 import { Icon, type IconName } from "./components/ui/icon";
 import { useProcessing } from "./stores/processing";
 import { initFragments, useFragments } from "./stores/fragments";
-import { onClipboardDraft } from "./lib/events";
+import { useSettings } from "./stores/settings";
+import { onClipboardDraft, onConfigChanged, type ClipboardDraftPayload } from "./lib/events";
 import { isTauri } from "./lib/invoke";
 import { useMediaQuery } from "./hooks/useMediaQuery";
 
@@ -39,7 +40,7 @@ export default function App() {
   const [page, setPage] = useState<Page>("home");
   const [detailId, setDetailId] = useState<string | null>(null);
   // 加速键注入的剪贴板草稿槽：非 null 即"有一条待消费"，HomePage 取走后置回 null。
-  const [paste, setPaste] = useState<{ text: string | null } | null>(null);
+  const [paste, setPaste] = useState<ClipboardDraftPayload | null>(null);
   const processing = useProcessing((s) => s.pending + s.running);
   const setFilters = useFragments((s) => s.setFilters);
   const wide = useMediaQuery(WIDE_QUERY);
@@ -49,18 +50,37 @@ export default function App() {
     initFragments();
   }, []);
 
+  // 原生右键菜单会直接改配置并销毁球窗；主窗口必须刷新，避免设置页仍显示"已开启"。
+  useEffect(() => {
+    if (!LIVE) return;
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    void onConfigChanged(({ keys }) => {
+      if (alive && keys.some((key) => key.startsWith("widget_"))) {
+        void useSettings.getState().load(true);
+      }
+    }).then((stop) => {
+      if (alive) unlisten = stop;
+      else stop();
+    });
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
+
   // 加速键 = 唤起 + 换到收集页 + 把内容交给输入框（详情一并关掉：粘贴的目标是输入框，
   // 不是眼前这条正在看的片段）。投递延到下一帧：窄档开着详情时列表是卸载的，
   // 同批次 setPaste 会落进"下一帧才存在"的组件里；先收详情、下一帧再投，两种落点走同一条路。
   useEffect(() => {
     let alive = true;
     let unlisten: (() => void) | undefined;
-    void onClipboardDraft(({ text }) => {
+    void onClipboardDraft((payload) => {
       if (!alive) return;
       setDetailId(null);
       setPage("home");
       setTimeout(() => {
-        if (alive) setPaste({ text });
+        if (alive) setPaste(payload);
       }, 0);
     }).then((fn) => {
       if (alive) unlisten = fn;

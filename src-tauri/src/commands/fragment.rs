@@ -445,17 +445,14 @@ pub fn submit_text(
 }
 
 /// 02 §1.2：**用户主动**触发（托盘「收集剪贴板」/前端按钮）时才读一次剪贴板。无后台轮询。
-/// 剪贴板根本打不开（无访问权限、会话异常）才算 `E_CLIPBOARD_READ`；能打开但读不出文本
-/// （当前是图片/文件）按契约回落 `{skipped:true, reason:"no_text"}`，不是错误。
+/// 无可用文本（空、图片、文件）按契约回落 `{skipped:true, reason:"no_text"}`；
+/// 占用、不支持或转换失败等真实读取错误返回 `E_CLIPBOARD_READ`。
 #[tauri::command]
 pub fn submit_clipboard(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<fd::ClipboardOutcome, AppError> {
-    let text = arboard::Clipboard::new()
-        .map_err(|_| AppError::ClipboardRead)?
-        .get_text()
-        .ok();
+    let text = crate::clip::read_text().into_collection()?;
     let outcome = delegate!(state, |c: &Connection| submit_clipboard_impl(c, text.as_deref()))?;
     if let fd::ClipboardOutcome::Collected(o) = &outcome {
         let _ = app.emit(

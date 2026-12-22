@@ -16,7 +16,7 @@ const REPO_URL = `https://github.com/${REPO}`;
 const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
 
 // 浏览器演示环境读不到 tauri.conf.json 的版本，只能显示这份常量（真窗口下一律取 getVersion()）。
-const MOCK_VERSION = "0.1.0";
+const MOCK_VERSION = "0.1.1";
 // 上次检查结果只存本机 localStorage（与主题偏好同一惯例：设备级，不进配置数据库）。
 const CHECK_KEY = "sc.updateCheck";
 

@@ -2,3 +2,4 @@
 pub mod export;
 pub mod media;
 pub mod purge;
+pub mod widget;

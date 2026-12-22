@@ -56,6 +56,10 @@ pub struct ConfigDTO {
     /// 大模型总开关（app.llm_enabled）：false 时 worker 不领任务、技能/指令拒绝、语义检索退关键词。
     /// 与下面各端点字段独立，关闭不会清空任何已配端点或密钥。
     pub llm_enabled: bool,
+    /// 悬浮球与快录面板总开关；关闭不清理已收内容或已配模型。
+    pub widget_quick_capture_enabled: bool,
+    /// 桌面信息卡开关。
+    pub widget_insight_enabled: bool,
     pub autostart: bool,
     pub paste_shortcut: String,
     /// 粘贴图片是否保留原图（批次21-B）：false=超 5 MB 先在 canvas 压一道。
@@ -134,6 +138,8 @@ impl ConfigDTO {
             agent_auto_retry: cfg.agent_auto_retry,
             vector_backend: cfg.vector_backend.clone(),
             llm_enabled: cfg.llm_enabled,
+            widget_quick_capture_enabled: cfg.widget_quick_capture_enabled,
+            widget_insight_enabled: cfg.widget_insight_enabled,
             autostart: cfg.autostart,
             paste_shortcut: cfg.paste_shortcut.clone(),
             keep_original_image: cfg.keep_original_image,
@@ -200,6 +206,10 @@ pub struct ConfigPatch {
     /// 大模型总开关（关闭只翻这一枚布尔，绝不清空其它端点配置/密钥）。
     #[serde(default)]
     pub llm_enabled: Option<bool>,
+    #[serde(default)]
+    pub widget_quick_capture_enabled: Option<bool>,
+    #[serde(default)]
+    pub widget_insight_enabled: Option<bool>,
     #[serde(default)]
     pub autostart: Option<bool>,
     #[serde(default)]
@@ -314,6 +324,12 @@ impl ConfigPatch {
         if let Some(v) = self.llm_enabled {
             c.llm_enabled = v;
         }
+        if let Some(v) = self.widget_quick_capture_enabled {
+            c.widget_quick_capture_enabled = v;
+        }
+        if let Some(v) = self.widget_insight_enabled {
+            c.widget_insight_enabled = v;
+        }
         if let Some(v) = self.autostart {
             c.autostart = v;
         }
@@ -395,6 +411,32 @@ mod tests {
         let mut still_off = base.clone();
         still_off.llm_enabled = false;
         assert!(on.apply_to(&still_off).llm_enabled);
+    }
+
+    // 挂件开关（W2）：默认全关；缺省保留、给定覆盖、关闭不清端点/密钥，重开即恢复。
+    #[test]
+    fn widget_flags_flip_without_touching_other_config() {
+        let mut base = AppConfig::default();
+        base.llm_primary.model = "keep-me".into();
+        let off: ConfigPatch =
+            serde_json::from_str(r#"{"widgetQuickCaptureEnabled":false,"widgetInsightEnabled":false}"#)
+                .unwrap();
+        off.validate().unwrap();
+        let after = off.apply_to(&base);
+        assert!(!after.widget_quick_capture_enabled);
+        assert!(!after.widget_insight_enabled);
+        assert_eq!(after.llm_primary.model, "keep-me");
+
+        let other: ConfigPatch = serde_json::from_str(r#"{"vectorBackend":"brute"}"#).unwrap();
+        assert!(!other.apply_to(&after).widget_quick_capture_enabled);
+        let on: ConfigPatch = serde_json::from_str(
+            r#"{"widgetQuickCaptureEnabled":true,"widgetInsightEnabled":true}"#,
+        )
+        .unwrap();
+        let reopened = on.apply_to(&after);
+        assert!(reopened.widget_quick_capture_enabled);
+        assert!(reopened.widget_insight_enabled);
+        assert_eq!(reopened.llm_primary.model, "keep-me");
     }
 
     // 存放目录（批次22-A）：空串=恢复默认（合法）；相对路径挡下——配置不许存一条会随 cwd 漂移的路径。

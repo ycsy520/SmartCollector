@@ -322,6 +322,9 @@ export interface ConfigDTO {
   vectorBackend: "sqlite_vec" | "brute";
   // 大模型总开关：false 时 worker 不领任务、技能/指令拒绝、语义检索退关键词。关闭绝不清空已配端点/密钥。
   llmEnabled: boolean;
+  // v2 桌面挂件总开关；关闭销毁悬浮球与快录面板，不清理已收内容或模型配置。
+  widgetQuickCaptureEnabled: boolean;
+  widgetInsightEnabled: boolean;
   autostart: boolean;
   // 「唤起并填草稿」加速键（默认 CommandOrControl+Alt+K，可改）。
   pasteShortcut: string;
@@ -339,6 +342,13 @@ export interface ConfigDTO {
   mediaDir: string;
   mediaUsageBytes: number;
   mediaImageCount: number;
+}
+
+// 挂件窗口实时可见性（widget_visibility 与 widget://visibility 共用）；窗口不存在即不可见。
+export interface WidgetVisibility {
+  panel: boolean;
+  insight: boolean;
+  quickCaptureSuspended: boolean;
 }
 
 // test_llm_config 目标端点（02 §4.3）：主/备用为 chat，向量为 embedding。默认 primary。
@@ -362,6 +372,8 @@ export interface ConfigPatch {
   agentAutoRetry?: boolean;
   vectorBackend?: "sqlite_vec" | "brute";
   llmEnabled?: boolean; // 大模型总开关（02 §4.2）：只翻布尔，不动其它端点/密钥
+  widgetQuickCaptureEnabled?: boolean; // 悬浮球与快录面板总开关
+  widgetInsightEnabled?: boolean; // 桌面信息卡开关
   autostart?: boolean;
   pasteShortcut?: string;
   keepOriginalImage?: boolean; // 批次21-B：图片压缩开关（02 §4.2）

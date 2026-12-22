@@ -21,6 +21,8 @@ const PENDING_CONFIG: ConfigDTO = {
   agentAutoRetry: true,
   vectorBackend: "sqlite_vec",
   llmEnabled: true,
+  widgetQuickCaptureEnabled: false,
+  widgetInsightEnabled: false,
   autostart: false,
   pasteShortcut: DEFAULT_PASTE_SHORTCUT,
   keepOriginalImage: false,
@@ -34,7 +36,7 @@ const PENDING_CONFIG: ConfigDTO = {
 interface SettingsState {
   config: ConfigDTO;
   loaded: boolean;
-  load: () => Promise<void>;
+  load: (force?: boolean) => Promise<void>;
   savePatch: (patch: Partial<ConfigDTO>, secrets?: Record<string, string>) => Promise<boolean>;
 }
 
@@ -43,8 +45,8 @@ export const useSettings = create<SettingsState>((set, get) => ({
   loaded: !LIVE,
 
   // 挂载即从 DB 拉当前配置（仅真实模式需要；重复调用幂等）。
-  load: async () => {
-    if (!LIVE || get().loaded) return;
+  load: async (force = false) => {
+    if (!LIVE || (!force && get().loaded)) return;
     try {
       set({ config: await api.getConfig(), loaded: true });
     } catch (e) {
@@ -78,6 +80,16 @@ export const useSettings = create<SettingsState>((set, get) => ({
     if (patch.vectorBackend && patch.vectorBackend !== cur.vectorBackend) cp.vectorBackend = patch.vectorBackend;
     // 总开关：改了才发（只翻布尔，其它端点/密钥不受影响）。
     if (patch.llmEnabled !== undefined && patch.llmEnabled !== cur.llmEnabled) cp.llmEnabled = patch.llmEnabled;
+    if (
+      patch.widgetQuickCaptureEnabled !== undefined &&
+      patch.widgetQuickCaptureEnabled !== cur.widgetQuickCaptureEnabled
+    )
+      cp.widgetQuickCaptureEnabled = patch.widgetQuickCaptureEnabled;
+    if (
+      patch.widgetInsightEnabled !== undefined &&
+      patch.widgetInsightEnabled !== cur.widgetInsightEnabled
+    )
+      cp.widgetInsightEnabled = patch.widgetInsightEnabled;
     if (patch.autostart !== undefined && patch.autostart !== cur.autostart) cp.autostart = patch.autostart;
     // 图片压缩开关（批次21-B）：mediaDir 等运行期注入字段永不回传，只发这个真配置位。
     if (

@@ -204,6 +204,20 @@
     transition: background-color var(--dur-emph) var(--ease-emph), color var(--dur-emph) var(--ease-emph);
   }
 
+  html[data-widget],
+  html[data-widget] body,
+  html[data-widget] #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: transparent;
+  }
+
+  html[data-widget] body {
+    transition: none;
+  }
+
   ::selection {
     background: rgb(var(--md-primary-container));
     color: rgb(var(--md-on-primary-container));
@@ -300,6 +314,370 @@
     font-size: 0.75rem;
     font-weight: 600;
     letter-spacing: 0.02em;
+  }
+
+  .widget-probe {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    color: rgb(var(--md-on-surface));
+    user-select: none;
+  }
+  .widget-probe-surface {
+    position: absolute;
+    z-index: 0;
+    inset: 0;
+    border-radius: 16px;
+    background: rgb(var(--md-card));
+    /* 透明 WebView 会裁掉外阴影，只让模糊渗进圆角透明角格。 */
+    pointer-events: none;
+  }
+  .widget-probe-content {
+    position: absolute;
+    z-index: 1;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: 16px;
+  }
+  .widget-probe-header {
+    display: flex;
+    height: 32px;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 7px;
+    padding: 0 12px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: move;
+  }
+  .widget-probe-header > * {
+    pointer-events: none;
+  }
+  .widget-probe-actions {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 2px;
+    margin-left: auto;
+  }
+  .widget-probe-actions > button {
+    pointer-events: auto;
+  }
+  .widget-probe-close {
+    display: flex;
+    height: 22px;
+    width: 22px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    color: rgb(var(--md-on-surface-variant));
+    cursor: pointer;
+    /* 标题条整体禁指针（拖动区），关闭键要单独放行，否则点不到。 */
+    pointer-events: auto;
+  }
+  .widget-probe-close:hover {
+    background: rgb(var(--md-surface-container-highest));
+    color: rgb(var(--md-on-surface));
+  }
+  .widget-probe-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: rgb(var(--md-primary));
+  }
+  .widget-probe-body {
+    display: flex;
+    height: calc(100% - 32px);
+    flex-direction: column;
+    gap: 10px;
+    overflow: auto;
+    padding: 12px;
+    user-select: text;
+  }
+  .widget-insight-body {
+    height: calc(100% - 68px);
+    min-height: 0;
+  }
+  .widget-insight-footer {
+    display: flex;
+    height: 36px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    padding: 0 10px 0 12px;
+    border-top: 1px solid rgb(var(--md-outline-variant) / 0.6);
+    background: rgb(var(--md-surface-container-low));
+    color: rgb(var(--md-on-surface-variant));
+    font-size: 10px;
+  }
+  .widget-insight-refresh {
+    display: inline-flex;
+    min-width: 0;
+    align-items: center;
+    gap: 6px;
+    color: inherit;
+    cursor: pointer;
+  }
+  .widget-insight-refresh:hover:not(:disabled) {
+    color: rgb(var(--md-primary));
+  }
+  .widget-insight-refresh:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .widget-insight-pin {
+    display: inline-flex;
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    color: rgb(var(--md-on-surface-variant));
+    cursor: pointer;
+  }
+  .widget-insight-pin:hover:not(:disabled),
+  .widget-insight-pin.is-pinned {
+    background: rgb(var(--md-secondary-container));
+    color: rgb(var(--md-on-secondary-container));
+  }
+  .widget-insight-pin.is-pinned svg {
+    fill: currentColor;
+  }
+  .widget-insight-pin:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .widget-insight-empty {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    text-align: center;
+  }
+  .widget-insight-empty strong {
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .widget-insight-empty p {
+    max-width: 240px;
+    line-height: 1.7;
+  }
+  .widget-insight-empty p {
+    margin: 0;
+    color: rgb(var(--md-on-surface-variant));
+    font-size: 11px;
+  }
+  /* 信息卡回看：当前没有精选管线，随机取一条归档原文；正文超长时由 .widget-probe-body 滚动。 */
+  .widget-insight-card {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .widget-insight-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  /* 图片条目：图在上、附言/正文在下；宽度收进卡内，高度封顶后仍可整体滚动。 */
+  .widget-insight-image {
+    display: block;
+    width: 100%;
+    max-height: 220px;
+    border-radius: 12px;
+    object-fit: contain;
+    background: rgb(var(--md-surface-container));
+  }
+  .widget-insight-image-failed {
+    margin: 0;
+    color: rgb(var(--md-on-surface-variant));
+    font-size: 11px;
+  }
+  .widget-insight-content {
+    margin: 0;
+    color: rgb(var(--md-on-surface));
+    font-size: 12.5px;
+    line-height: 1.75;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .widget-insight-state {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    margin: 0;
+    color: rgb(var(--md-on-surface-variant));
+    font-size: 12px;
+    text-align: center;
+  }
+  .widget-insight-state strong {
+    color: rgb(var(--md-on-surface));
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .widget-insight-state-note {
+    overflow-wrap: anywhere;
+  }
+  .widget-probe-error {
+    margin: 0;
+    color: rgb(var(--md-error)) !important;
+    font-size: 11px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .widget-resize {
+    position: absolute;
+    z-index: 20;
+    touch-action: none;
+  }
+  .widget-resize-n,
+  .widget-resize-s {
+    left: 18px;
+    right: 18px;
+    height: 6px;
+    cursor: ns-resize;
+  }
+  .widget-resize-n {
+    top: 0;
+    /* 顶部 4px 被 Tauri 的缩放边条子窗口占走，页面只收得到更靠内的那几像素。 */
+    height: 10px;
+  }
+  .widget-resize-s {
+    bottom: 0;
+  }
+  .widget-resize-e,
+  .widget-resize-w {
+    top: 18px;
+    bottom: 18px;
+    width: 6px;
+    cursor: ew-resize;
+  }
+  .widget-resize-e {
+    right: 0;
+  }
+  .widget-resize-w {
+    left: 0;
+  }
+  .widget-resize-ne,
+  .widget-resize-nw,
+  .widget-resize-se,
+  .widget-resize-sw {
+    width: 22px;
+    height: 22px;
+  }
+  .widget-resize-ne {
+    top: 0;
+    right: 0;
+    cursor: nesw-resize;
+  }
+  .widget-resize-nw {
+    top: 0;
+    left: 0;
+    cursor: nwse-resize;
+  }
+  .widget-resize-se {
+    right: 0;
+    bottom: 0;
+    cursor: nwse-resize;
+  }
+  .widget-resize-sw {
+    bottom: 0;
+    left: 0;
+    cursor: nesw-resize;
+  }
+  /* 窗口恰好 56×56，向外扩散的阴影会被窗口裁掉，球的立体感只能靠内投影。
+     悬停反馈同理落在内侧：外圈亮环不会越界，也不会在暗色下提亮表面。 */
+  .widget-probe[data-widget="ball"] {
+    position: relative;
+    border-radius: 50%;
+    background: rgb(var(--md-primary));
+    box-shadow: inset 0 -3px 9px rgb(var(--md-scrim) / 0.24),
+      inset 0 1px 0 rgb(var(--md-on-primary) / 0.16);
+    transition: transform 160ms var(--ease-out-strong);
+  }
+  .widget-probe[data-widget="ball"]:active {
+    transform: scale(0.94);
+  }
+  .widget-probe[data-widget="ball"] .widget-probe-ball {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border-radius: inherit;
+    background: transparent;
+    color: rgb(var(--md-on-primary));
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    cursor: default;
+    transition: box-shadow 160ms var(--ease-out-strong);
+  }
+  /* 成功对勾：从小弹到大（约 300ms），停在球心，2 秒内淡出；状态切走后球面回到 logo。 */
+  @keyframes ball-check-pop {
+    0% { opacity: 0; transform: scale(0.38); }
+    14% { opacity: 1; transform: scale(1.14); }
+    24% { transform: scale(1); }
+    86% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+  .widget-probe[data-widget="ball"] .widget-probe-ball-check {
+    animation: ball-check-pop 2s var(--ease-out-strong) both;
+  }
+  /* 球体反馈原因条：点失败/信息态的球打开面板时显示，可关闭；面板收起即由前端清掉。 */
+  .widget-probe-notice {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 12px;
+    background: rgb(var(--md-surface-container-high));
+    color: rgb(var(--md-on-surface));
+    font-size: 12px;
+    line-height: 1.55;
+  }
+  .widget-probe-notice-error {
+    background: rgb(var(--md-error-container));
+    color: rgb(var(--md-on-error-container));
+  }
+  .widget-probe-notice-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .widget-probe-notice-close {
+    margin-left: auto;
+    flex: none;
+    opacity: 0.72;
+  }
+  .widget-probe-notice-close:hover {
+    opacity: 1;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .widget-probe[data-widget="ball"] .widget-probe-ball:hover {
+      box-shadow: inset 0 0 0 2px rgb(var(--md-on-primary) / 0.55);
+    }
+  }
+  .widget-probe[data-widget="ball"] .widget-probe-ball:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px rgb(var(--md-on-primary) / 0.75);
+  }
+  .widget-probe[data-widget="ball"]:has(.widget-probe-ball-error) {
+    background: rgb(var(--md-error));
+    color: rgb(var(--md-on-error));
   }
 }
 
@@ -496,8 +874,14 @@
   .md-press,
   .md-press:active,
   .md-elev,
-  .md-elev-hover:hover {
+  .md-elev-hover:hover,
+  .widget-probe[data-widget="ball"],
+  .widget-probe[data-widget="ball"]:active {
     transform: none;
+  }
+  /* 成功对勾的弹跳是装饰：reduce 下只淡入，不做缩放；对勾仍在 2 秒后随状态清除。 */
+  .widget-probe[data-widget="ball"] .widget-probe-ball-check {
+    animation: fade-in var(--dur-flash) linear both;
   }
   /* :not(.island) 是必需的：岛行同时带 md-elev，若不排除，这条同权重但更靠后的
      规则会把 .island 的 opacity 过渡整条覆盖掉（旧 toast LIVE 实测：淡入被吞）。 */

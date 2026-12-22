@@ -1,4 +1,4 @@
-// 事件监听封装（02 §0）：Rust→前端六类事件。浏览器预览（非 Tauri）下订阅为无操作，
+// 事件监听封装（02 §0）：Rust→前端事件。浏览器预览（非 Tauri）下订阅为无操作，
 // 由 store 侧决定是否依赖（mock 模式不派发这些事件）。
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauri } from "./invoke";
@@ -22,9 +22,37 @@ export interface FragmentPurgedPayload {
 export interface ConfigChangedPayload {
   keys: string[];
 }
+export type ClipboardReadError = "occupied" | "unsupported" | "conversion" | "unknown";
+
 export interface ClipboardDraftPayload {
-  /** null = 剪贴板里没有文本（例如只复制了图片）。 */
+  /** null = 剪贴板里没有可读取的文本；真实读取失败另看 readError。 */
   text: string | null;
+  readError?: ClipboardReadError;
+}
+export interface WidgetReadyPayload {
+  window: "widget-ball" | "widget-panel" | "widget-insight";
+}
+export interface WidgetDraftPayload {
+  text: string | null;
+  readError?: ClipboardReadError;
+  /** 本地活跃片段中是否已有同文；只读预检，不自动提交。 */
+  duplicate: boolean;
+  fragmentId?: string;
+}
+export interface WidgetReceiptPayload {
+  kind: "collected" | "duplicate" | "no_text" | "empty" | "failed";
+  message: string;
+  fragmentId?: string;
+}
+export interface WidgetVisibilityPayload {
+  panel: boolean;
+  insight: boolean;
+  quickCaptureSuspended: boolean;
+}
+/** 球体反馈的原因条（只发快录面板）：info=重复/无文本，error=收集失败。 */
+export interface WidgetNoticePayload {
+  level: "info" | "error";
+  message: string;
 }
 
 // 事件名（与 Rust events.rs 常量一致）。
@@ -35,6 +63,11 @@ export const EVENTS = {
   purged: "fragment://purged",
   config: "config://changed",
   draft: "clipboard://draft",
+  widgetReady: "widget://ready",
+  widgetDraft: "widget://draft",
+  widgetReceipt: "widget://receipt",
+  widgetVisibility: "widget://visibility",
+  widgetNotice: "widget://notice",
 } as const;
 
 // 非 Tauri 环境直接返回空清理函数，避免 import 后即报错。
@@ -43,13 +76,18 @@ function sub<T>(event: string, handler: (payload: T) => void): Promise<UnlistenF
   return listen<T>(event, (e) => handler(e.payload)).catch(() => () => {});
 }
 
-// 开发期（npm run dev）没有 Rust 侧派发方：`window.__scEmitDraft(text)` 手动注入一条，
+function subWidget<T>(event: string, handler: (payload: T) => void): Promise<UnlistenFn> {
+  if (!isTauri()) return Promise.resolve(() => {});
+  return listen<T>(event, (e) => handler(e.payload));
+}
+
+// 开发期（npm run dev）没有 Rust 侧派发方：`window.__scEmitDraft(text, readError?)` 手动注入一条，
 // 让「加速键→草稿」这条链路能在浏览器里端到端验证。仅 DEV 注册，生产构建里没有这个入口。
 if (import.meta.env.DEV && !isTauri()) {
   Object.defineProperty(globalThis, "__scEmitDraft", {
     configurable: true,
-    value: (text: string | null) =>
-      window.dispatchEvent(new CustomEvent(EVENTS.draft, { detail: { text } })),
+    value: (text: string | null, readError?: ClipboardReadError) =>
+      window.dispatchEvent(new CustomEvent(EVENTS.draft, { detail: { text, readError } })),
   });
 }
 
@@ -70,3 +108,10 @@ export const onClipboardDraft = (h: (p: ClipboardDraftPayload) => void): Promise
   window.addEventListener(EVENTS.draft, on);
   return Promise.resolve(() => window.removeEventListener(EVENTS.draft, on));
 };
+export const onWidgetReady = (h: (p: WidgetReadyPayload) => void) => subWidget(EVENTS.widgetReady, h);
+export const onWidgetDraft = (h: (p: WidgetDraftPayload) => void) => subWidget(EVENTS.widgetDraft, h);
+export const onWidgetReceipt = (h: (p: WidgetReceiptPayload) => void) => subWidget(EVENTS.widgetReceipt, h);
+export const onWidgetVisibility = (h: (p: WidgetVisibilityPayload) => void) =>
+  subWidget(EVENTS.widgetVisibility, h);
+export const onWidgetNotice = (h: (p: WidgetNoticePayload) => void) =>
+  subWidget(EVENTS.widgetNotice, h);

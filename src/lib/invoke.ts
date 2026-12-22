@@ -26,6 +26,7 @@ import type {
   SubmitOutcome,
   UsageStats,
   WeekDigest,
+  WidgetVisibility,
 } from "../types/ipc";
 
 /** 是否运行在 Tauri 桌面运行时内（浏览器预览为 false，走 mock）。 */
@@ -131,6 +132,27 @@ export const updateConfig = (patch: ConfigPatch) =>
   call<ConfigDTO>("update_config", { patch });
 export const testLlmConfig = (target?: LlmTestTarget, apiKey?: string) =>
   call<LlmTestResult>("test_llm_config", { target, apiKey });
+
+// —— 桌面悬浮球与快录面板（W2）——
+export const openQuickCapture = (mode: "capture" | "show") =>
+  call<void>("open_quick_capture", { mode });
+export const setWidgetPanelVisible = (visible: boolean) =>
+  call<void>("set_widget_panel_visible", { visible });
+export const setWidgetInsightVisible = (visible: boolean) =>
+  call<void>("set_widget_insight_visible", { visible });
+export const setInsightPinned = (pinned: boolean) =>
+  call<boolean>("set_insight_pinned", { pinned });
+export const widgetVisibility = () => call<WidgetVisibility>("widget_visibility");
+export const restoreWidgetQuickCapture = () =>
+  call<void>("restore_widget_quick_capture");
+// 球体反馈原因：打开快录面板并在顶部显示一条原因（不读剪贴板）。
+export const showWidgetNotice = (level: "info" | "error", message: string) =>
+  call<void>("show_widget_notice", { level, message });
+// 面板收集结果由后端转发给球，绕开 widget 窗口不具备的 emit-to 权限。
+export const sendWidgetReceipt = (kind: "collected" | "duplicate", fragmentId?: string) =>
+  call<void>("send_widget_receipt", { kind, fragmentId });
+export const showWidgetMenu = () => call<void>("show_widget_menu");
+export const widgetReady = () => call<void>("widget_ready");
 
 // —— 分拣辅助（02 §7.2 / §7.3）——
 export const listSkills = () => call<Skill[]>("list_skills");

@@ -58,6 +58,10 @@ pub struct AppConfig {
     /// 刻意与 llm.primary/embedding 各端点行、keyring **完全独立**——关闭只翻这一枚布尔，
     /// 绝不写空任何已配端点或密钥，故随时打开即刻恢复（`apply_to` 只在给定该字段时动它）。
     pub llm_enabled: bool,
+    /// v2 桌面挂件：悬浮球与其快录面板总开关；关闭不清理任何用户数据。
+    pub widget_quick_capture_enabled: bool,
+    /// v2 桌面信息卡开关；W2 只提供诚实空态，不读取或轮播归档内容。
+    pub widget_insight_enabled: bool,
 }
 
 impl Default for AppConfig {
@@ -93,6 +97,8 @@ impl Default for AppConfig {
             media_dir: String::new(),
             // 默认打开：老用户行为不变，总开关是"额外的一道闸"，不是首启即关的显式动作。
             llm_enabled: true,
+            widget_quick_capture_enabled: false,
+            widget_insight_enabled: false,
         }
     }
 }

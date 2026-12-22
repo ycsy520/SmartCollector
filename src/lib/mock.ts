@@ -619,6 +619,8 @@ export const mockConfig: ConfigDTO = {
   agentAutoRetry: true,
   vectorBackend: "sqlite_vec",
   llmEnabled: true,
+  widgetQuickCaptureEnabled: false,
+  widgetInsightEnabled: false,
   autostart: false,
   keepOriginalImage: false,
   mediaDirCustom: "",

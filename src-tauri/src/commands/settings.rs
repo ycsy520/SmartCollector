@@ -175,6 +175,9 @@ pub fn update_config(
     let mut dto = dto;
     dto.paste_shortcut_error = shortcut_error();
     fill_media(&mut dto);
+    if patch.widget_quick_capture_enabled.is_some() || patch.widget_insight_enabled.is_some() {
+        crate::services::widget::apply_config(&app);
+    }
     // 开机自启落 OS 登录项（autostart 插件）：仅在本次 patch 显式改动该开关时同步，失败不阻断配置保存。
     if let Some(enable) = patch.autostart {
         use tauri_plugin_autostart::ManagerExt;
@@ -208,6 +211,12 @@ fn changed_keys(patch: &st::ConfigPatch) -> Vec<String> {
     }
     if patch.llm_enabled.is_some() {
         k.push("llm_enabled".to_string());
+    }
+    if patch.widget_quick_capture_enabled.is_some() {
+        k.push("widget_quick_capture_enabled".to_string());
+    }
+    if patch.widget_insight_enabled.is_some() {
+        k.push("widget_insight_enabled".to_string());
     }
     if patch.autostart.is_some() {
         k.push("autostart".to_string());

@@ -1,16 +1,14 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { FragmentDetail, Layer, Skill, WeekDigest } from "../types/ipc";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { FragmentDetail, Layer, WeekDigest } from "../types/ipc";
 import { CATEGORIES, MEDIA_TYPES, MEDIA_TYPE_LABEL, STATUS_LABEL } from "../types/enums";
 import type { FragmentStatus } from "../types/ipc";
 import { toSummary } from "../lib/mock";
 import { getWeekDigest, isTauri } from "../lib/invoke";
 import { useFragments } from "../stores/fragments";
-import { useSkills } from "../stores/skills";
 import { useSettings, useLlmReady, useLlmDisabled } from "../stores/settings";
 import { formatShortcut } from "../lib/shortcut";
-import { formatBytes, imageFromDataTransfer, prepareImage } from "../lib/media";
-import type { ImagePayload } from "../lib/media";
-import { imageUrlsFromHtml } from "../lib/url";
+import type { ClipboardDraftPayload } from "../lib/events";
+import { CaptureComposer } from "../components/CaptureComposer";
 import { FragmentCard } from "../components/FragmentCard";
 import { BackToTop } from "../components/BackToTop";
 import { BatchBar } from "../components/BatchBar";
@@ -22,7 +20,6 @@ import { Button } from "../components/ui/button";
 import { Chip } from "../components/ui/chip";
 import { Icon } from "../components/ui/icon";
 
-const MAX_LEN = 200_000;
 const DAY_MS = 86_400_000;
 const LIVE = isTauri();
 // 缓冲区只暴露"需要再动手"的两种状态：完成/在途是常态，不必占一枚 chip（剃刀）。
@@ -55,43 +52,21 @@ const dayKey = (iso: string) => iso.slice(0, 10);
 const recapLine = (insight: string) =>
   insight.replace(/[，,]?待分拣(?:还有|里攒着)\s*\d+\s*条。?/g, "").trim();
 
-// 收集框下方的「Tips」轮换提示：一个可扩展的提示池（见组件内 tips），每条有稳定 key。
-// 点 x 关闭 = 该条永久不再展示（设备级偏好落 localStorage，与视图/主题偏好同构，不走 config 表）。
-// 后续新功能/公告只需往池里加一条；未关闭的多条随机轮换，全部关闭后整行隐藏。
-const TIPS_KEY = "sc.home.tips.dismissed";
-const readDismissedTips = (): string[] => {
-  try {
-    const raw = localStorage.getItem(TIPS_KEY);
-    const v = raw ? JSON.parse(raw) : [];
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return []; // 隐私模式/坏数据：退回"无已关闭记录"，绝不让首页白屏
-  }
-};
-
 /** 周回顾卡片的数据形状：done=人工放行+丢弃的"已分拣"总数（两种模式归一到此）。 */
 type WeekView = { done: number; auto: number; trashed: number; insight: string };
-// 老化：0 天不透明，14 天淡至 0.4（缓冲区不显示倒计时，只用视觉表达停留）
 // 老化：0 天不透明，14 天淡至 0.4（缓冲区不显示倒计时，只用视觉表达停留）。
-// 量化到 0.001：原始值随 Date.now() 每帧微漂（~5e-8/s），逐字比较会让 memo 化的行每次父渲染都失配；
-// 而 0.001 一档≈33 分钟才跳一次，肉眼无差、又能让 dim 作为稳定 prop 命中 memo。
+// 量化到 0.001：原始值随 Date.now() 每帧微漂，逐字比较会让 memo 化的行每次父渲染都失配；
+// 0.001 一档约 33 分钟才跳一次，肉眼无差，又能让 dim 作为稳定 prop 命中 memo。
 const ageDim = (iso: string) => {
   const t = new Date(iso).getTime();
-  if (Number.isNaN(t)) return 1; // 无效日期按新条目处理，不产生 NaN opacity
+  if (Number.isNaN(t)) return 1;
   const days = (Date.now() - t) / DAY_MS;
   return Math.round(Math.max(0.4, Math.min(1, 1 - (days / 14) * 0.6)) * 1000) / 1000;
 };
 
 /**
- * 缓冲区单行（F2 档1-b）：`memo` + 内部 `useMemo(toSummary)`/`useCallback` 把重渲染收敛到
- * "这条自己变了"才发生。三处必须稳定，否则 memo 形同虚设：
- *  - `item`：`toSummary(f)` 每次新建对象 → 挪进本组件 `useMemo([f])`，`f` 引用来自 store
- *    （`setItems` 对未命中条目保持原引用），故只有这条真被更新时才换。
- *  - 三个回调：`onOpen`/`archive`/`trash`/`withLeave`/`onToggle` 全是上游稳定引用（useState setter /
- *    store 一次创建 / useCallback），这里只再 `useCallback` 包一层把 `f.id` 绑进去。
- *  - 每行的标志位：`dim/fresh/leaving/selectable/selected/active/cursor` 都是父层算好的原始值，
- *    同值即相等，memo 直接命中。
- * 行为与原内联渲染逐字对齐：多选态整卡点击=勾选、done/skipped 才给放行、多选态隐藏放行/丢弃。
+ * 缓冲区单行：item 与回调都在行内稳定化，未变化的条目可直接命中 memo。
+ * 多选态整卡点击=勾选、done/skipped 才给放行、多选态隐藏放行/丢弃。
  */
 const BufferRow = memo(function BufferRow({
   f,
@@ -157,53 +132,56 @@ export function HomePage({
   onPasteHandled,
 }: {
   onOpen: (id: string) => void;
-  activeId?: string | null; // 并置态：右栏正在看的那条（列表不卸载，靠它高亮落点）
-  paste?: { text: string | null } | null; // 加速键注入的剪贴板草稿（见 App）
-  onPasteHandled?: () => void; // 消费后清空槽位，避免切页重挂载时二次注入
+  activeId?: string | null;
+  paste?: ClipboardDraftPayload | null;
+  onPasteHandled?: () => void;
 }) {
-  // 逐字段订阅（F2 档1-a）：只有 items/loading/filters 是响应式数据；动作全是 store 里创建一次的
-  // 稳定引用，单独 selector 取即可。用整包 `useFragments()` 解构会让 running 在途表、pickedSkills
-  // 等任意切片一变就重渲染整个缓冲区列表——而这些切片与本列表的渲染无关，纯浪费。
+  // 逐字段订阅，避免在途表/待加工标记变化时重渲染整个列表。
   const items = useFragments((s) => s.items);
   const loading = useFragments((s) => s.loading);
   const filters = useFragments((s) => s.filters);
-  // 「待加工」集合来自会话态 pickedSkills（批次31-A2 的筛选依据）：不落库、重启即清，与详情页同源。
   const pickedSkills = useFragments((s) => s.pickedSkills);
   const setFilters = useFragments((s) => s.setFilters);
   const resetFilters = useFragments((s) => s.resetFilters);
-  const submitText = useFragments((s) => s.submitText);
-  const submitImage = useFragments((s) => s.submitImage);
   const archive = useFragments((s) => s.archive);
   const trash = useFragments((s) => s.trash);
   const setLayer = useFragments((s) => s.setLayer);
-  const keepOriginal = useSettings((s) => s.config.keepOriginalImage);
-  const [draft, setDraft] = useState("");
-  const [intent, setIntent] = useState("");
-  // 批次21-B：粘贴进来的图片先进这个待收槽（缩略图 + 可撤），与「收进来」按钮共用一次提交，
-  // 而不是粘贴瞬间就落库——用户得有机会先写一句附言，否则这张图日后只能靠时间找。
-  const [pendingImg, setPendingImg] = useState<ImagePayload | null>(null);
-  const [picked, setPicked] = useState<Skill | null>(null); // 单选：null = 仅摘要（不加附加技能）
-  // 「＋技能」展开开关（改动3-b 渐进披露）：默认收起，采集主流程只留一枚按钮，点开才铺技能 chip。
-  const [skillsOpen, setSkillsOpen] = useState(false);
   const [triage, setTriage] = useState(false);
-  const [submitMsg, setSubmitMsg] = useState<{ kind: "ok" | "warn" | "err"; text: string } | null>(null);
-  const [justId, setJustId] = useState<string | null>(null);
   const [leaving, setLeaving] = useState<Set<string>>(() => new Set());
+  const [justId, setJustId] = useState<string | null>(null);
   const [celebrate, setCelebrate] = useState(false);
-  const skills = useSkills((s) => s.skills);
-  const loadSkills = useSkills((s) => s.load);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
-  // @指令补全需要技能表；进入首页即确保已加载（幂等）。
-  useEffect(() => {
-    void loadSkills();
-  }, [loadSkills]);
+  const loadSettings = useSettings((s) => s.load);
+  const pasteShortcut = useSettings((s) => s.config.pasteShortcut);
+  useEffect(() => { void loadSettings(); }, [loadSettings]);
+  const TIPS_KEY = "sc.home.tips.dismissed";
+  const [dismissedTips, setDismissedTips] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(TIPS_KEY);
+      const value = raw ? JSON.parse(raw) : [];
+      return Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  });
+  const [tipSeed] = useState(() => Math.random());
+  const tips = useMemo(() => {
+    const pool = [{
+      key: "capture-shortcuts",
+      text: LIVE
+        ? `Ctrl+Enter 收集 · @ 附加技能 · ${formatShortcut(pasteShortcut)} 粘贴剪贴板`
+        : "Ctrl+Enter 收集 · @ 附加技能",
+    }];
+    const available = pool.filter((t) => !dismissedTips.includes(t.key));
+    return available.length ? available[Math.floor(tipSeed * available.length)] : null;
+  }, [pasteShortcut, dismissedTips, tipSeed]);
+  const dismissTip = (key: string) => {
+    const next = [...dismissedTips, key];
+    setDismissedTips(next);
+    try { localStorage.setItem(TIPS_KEY, JSON.stringify(next)); } catch { /* 隐私模式 */ }
+  };
 
-  // 行内回执条自动淡出（成功 4s、失败 6s 供阅读）；新片段高亮环 1.3s 后解除。
-  useEffect(() => {
-    if (!submitMsg) return;
-    const t = setTimeout(() => setSubmitMsg(null), submitMsg.kind === "ok" ? 4000 : 6000);
-    return () => clearTimeout(t);
-  }, [submitMsg]);
   useEffect(() => {
     if (!justId) return;
     const t = setTimeout(() => setJustId(null), 1300);
@@ -215,245 +193,13 @@ export function HomePage({
     return () => clearTimeout(t);
   }, [celebrate]);
 
-  const atQuery = /(^|\s)@(\S*)$/.exec(intent); // 末尾正在输入的 @token
-  const suggestions = atQuery
-    ? skills.filter(
-        (s) => s.trigger !== "auto" && s.name.includes(atQuery[2]),
-      )
-    : [];
-  // 可手动触发的技能。改动3-b 后展开态一次铺全部（渐进披露面板内不必再二级「更多」）。
-  // 排序字段（sort_order）本批不做——需 schema_v9 迁移 + 后端命令，先用当前列表顺序。
-  const pickable = skills.filter((s) => s.trigger !== "auto");
-  // @ 输入时按名字过滤给补全下拉；这是唯一走 openList 的路径（「更多」二级下拉已随渐进披露移除）。
-  const openList = atQuery ? suggestions : [];
-
-  const pickSkill = (s: Skill) => {
-    setIntent((v) => v.replace(/(^|\s)@\S*$/, "$1").replace(/\s+$/, " "));
-    setPicked((p) => (p?.id === s.id ? null : s)); // 单选：再点已选中的即取消，回到「仅摘要」
-    setSkillsOpen(false); // 选完即收起，回到「＋技能 / 已选技能名」的单按钮态
-  };
-
-  // 主框键入 @ 时把指令交给附言行，正文与指令物理分离：@token 若混进 draft，
-  // 它会进 content、参与 content_hash 判重、进 FTS 索引——同一条原文因为带不带指令
-  // 被存成两条，检索命中里还挂着技能名。焦点/光标落点要等 intent 的新值写进 DOM，
-  // 所以用布局期 effect + 旗标，而不是 rAF（后台不可见页里 rAF 根本不触发）。
-  const intentRef = useRef<HTMLInputElement>(null);
-  const caretPending = useRef(false);
-  useLayoutEffect(() => {
-    if (!caretPending.current) return;
-    caretPending.current = false;
-    const el = intentRef.current;
-    if (!el) return;
-    el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
-  });
-
-  const handOffAt = (el: HTMLTextAreaElement) => {
-    const before = el.value.slice(0, el.selectionStart ?? el.value.length);
-    // 只在行首或空白后接住 @：邮箱、"@某人"夹在句中时不该打断正常输入。
-    if (before && !/\s$/.test(before)) return false;
-    return true;
-  };
-
-  // 加速键（Ctrl/Cmd+Alt+K，键位可在设置→系统 改）把剪贴板文本交到这里：**只填草稿、不提交**。
-  // 与托盘「收集剪贴板」是两条路——那条是明示收集、当场落库；这条要把内容留在用户眼前，
-  // 由用户决定是否按「收进来」。粘贴后光标落到文末，接着打字即可。
-  // 消费完立刻让父级清空这个槽：切走再切回收集页时 HomePage 是重挂载的，
-  // 留着旧值会把同一段文本第二次塞进草稿。
-  const loadSettings = useSettings((s) => s.load);
-  const pasteShortcut = useSettings((s) => s.config.pasteShortcut);
-  useEffect(() => {
-    // 页脚提示要念出真实键位，所以首页也得有配置（load 幂等；浏览器 mock 下直接 return）。
-    void loadSettings();
-  }, [loadSettings]);
-  // 收集框下方「Tips」轮换提示：关闭状态落 localStorage（见 TIPS_KEY），未关闭的随机挑一条。
-  // tipSeed 本次挂载定一次，避免每次渲染重挑导致同一行文案在两次 render 间跳变。
-  const [dismissedTips, setDismissedTips] = useState<string[]>(readDismissedTips);
-  const [tipSeed] = useState(() => Math.random());
-  const tips = useMemo(() => {
-    const pool = [
-      {
-        key: "capture-shortcuts",
-        text: LIVE
-          ? `Ctrl+Enter 收集 · @ 附加技能 · ${formatShortcut(pasteShortcut)} 粘贴剪贴板`
-          : "Ctrl+Enter 收集 · @ 附加技能",
-      },
-    ];
-    const avail = pool.filter((t) => !dismissedTips.includes(t.key));
-    return avail.length ? avail[Math.floor(tipSeed * avail.length)] : null;
-  }, [pasteShortcut, dismissedTips, tipSeed]);
-  const dismissTip = (key: string) => {
-    const next = [...dismissedTips, key];
-    setDismissedTips(next);
-    try {
-      localStorage.setItem(TIPS_KEY, JSON.stringify(next));
-    } catch {
-      /* 存不下（隐私模式）就算了：本次会话内关闭仍生效 */
+  const onFragmentCreated = useCallback((id: string, duplicate: boolean) => {
+    setJustId(id);
+    if (duplicate) {
+      const el = document.querySelector<HTMLElement>(`[data-frag="${id}"]`);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
     }
-  };
-  const taRef = useRef<HTMLTextAreaElement>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  // 改动5 手感：正文框随内容长高，最少约 3 行（与旧固定态一致，不至于变矮）、最多约 8 行后内部滚动，
-  // 省掉「固定 3 行要么太空要么截断」的两难。用布局期 effect 在绘制前定高，避免打字时高度跳一下。
-  useLayoutEffect(() => {
-    const el = taRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, 84), 224)}px`;
-  }, [draft]);
-
-  const pastePending = useRef(false);
-  const pasteTaken = useRef<{ text: string | null } | null>(null);
-  useEffect(() => {
-    // 按对象身份去重：一次投递只消费一遍（StrictMode 的双跑、切页重挂载都走这里）。
-    if (!paste || paste === pasteTaken.current) return;
-    pasteTaken.current = paste;
-    onPasteHandled?.();
-    const t = paste.text;
-    if (t === null) {
-      setSubmitMsg({
-        kind: "warn",
-        text: "剪贴板里没有文本；图片请在下面的框里 Ctrl+V 收集",
-      });
-      return;
-    }
-    if (!t.trim()) {
-      setSubmitMsg({ kind: "warn", text: "剪贴板是空白的" });
-      return;
-    }
-    if (t.length > MAX_LEN) {
-      setSubmitMsg({ kind: "err", text: `剪贴板内容 ${t.length} 字符，超过 20 万上限，未填入` });
-      return;
-    }
-    setDraft((d) => (d.trim() ? `${d}\n${t}` : t));
-    pastePending.current = true;
-  }, [paste, onPasteHandled]);
-  useLayoutEffect(() => {
-    if (!pastePending.current) return;
-    pastePending.current = false;
-    const el = taRef.current;
-    if (!el) return;
-    el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
-  });
-
-  // 粘进来的字节先落到待收槽，不直接入库：附言是图片唯一的可检索描述，
-  // 粘贴那一刻用户往往还没想好写什么。
-  const attachImage = async (file: File) => {
-    try {
-      setPendingImg(await prepareImage(file, keepOriginal));
-    } catch (e) {
-      setSubmitMsg({
-        kind: "err",
-        text: e instanceof Error ? e.message : "这张图没能读进来，换一张试试",
-      });
-    }
-  };
-
-  // 富文本粘贴（从网页/文档复制带图内容）时，浏览器只把 text/plain 交给 textarea——
-  // 图片地址在进框的那一刻就丢了。这里在粘贴这一道口子补读 text/html，把 <img> 的绝对
-  // http(s) 地址接到正文末尾：后端既有的链接抽取扫的就是 content，于是这些地址**作为链接留存**
-  // （不下载图、不识别图、零新存储零新契约）。地址明晃晃写在框里，用户看得见也删得掉。
-  const onPasteRich = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    // 图片字节先走图片这条路（进待收槽，不混进正文）：一张图的 base64 有几十万字符，
-    // 让它进 textarea 会把正文、判重哈希、FTS 索引全污染掉，且永远不可能被识别。
-    const file = imageFromDataTransfer(e.clipboardData);
-    if (file) {
-      // 拿到字节就不再接图链：同一张图留两份（本地文件 + 远端地址）是重复，字节那份不会失效。
-      // 不 preventDefault —— 同一次粘贴里的文字仍按浏览器默认进正文。
-      void attachImage(file);
-      return;
-    }
-    const urls = imageUrlsFromHtml(e.clipboardData.getData("text/html"));
-    if (!urls.length) return; // 纯文本粘贴：一个字节都不干预浏览器默认行为
-    e.preventDefault();
-    const el = e.currentTarget;
-    const text = e.clipboardData.getData("text/plain");
-    const from = el.selectionStart ?? draft.length;
-    const to = el.selectionEnd ?? from;
-    const pasted = draft.slice(0, from) + text + draft.slice(to);
-    // 原文里本来就印着这些地址（不少文章会写图链）就不重复接
-    const extra = urls.filter((u) => !pasted.includes(u));
-    if (!extra.length) {
-      setDraft(pasted);
-      return;
-    }
-    const block = extra.join("\n");
-    const next = `${pasted.trimEnd()}\n\n${block}`;
-    if (next.length > MAX_LEN) {
-      setDraft(pasted);
-      setSubmitMsg({ kind: "warn", text: `接图链会超过 20 万字符上限，只贴进了文字部分` });
-      return;
-    }
-    setDraft(next);
-    setSubmitMsg({
-      kind: "ok",
-      text: `另存了 ${extra.length} 个图片地址（在正文末尾，用不上可删）`,
-    });
-  };
-
-  const send = async () => {
-    const content = draft.trim();
-    const img = pendingImg;
-    // 就地被动提示，不弹右下角 toast；失败/校验不通过时保留输入原文。
-    if (!content && !img) {
-      setSubmitMsg({ kind: "err", text: "内容还是空的，先粘贴或输入一点" });
-      return;
-    }
-    if (content.length > MAX_LEN) {
-      setSubmitMsg({ kind: "err", text: `内容超长 ${content.length} 字符（上限 20 万）` });
-      return;
-    }
-    const note = intent.trim().replace(/(^|\s)@\S*$/, "$1").trim();
-    // 图与文**合成一条**（批次23）：图片字节从不进正文，所以"带一张图的收藏"和"一段可加工的
-    // 文字"没必要是两条——一次收集就该是一条。只有图没写文字时才回到批次21-B 那行占位条目
-    // （占位正文发给模型只会换来凭空编造的摘要，故那条一律不经模型）。
-    let r: { id: string; duplicate: boolean } | null = null;
-    const merged = !!img && !!content;
-    if (img) {
-      const ri = await submitImage(img.data, {
-        note: note || undefined,
-        content: content || undefined,
-        skills: picked ? [picked] : [],
-      });
-      if (!ri) {
-        setSubmitMsg({
-          kind: "err",
-          text: merged
-            ? "没收下，图和文字都还在这里，可以再试一次"
-            : "图片收下失败了，缩略图和文字都还在这里，可以再试一次",
-        });
-        return;
-      }
-      r = ri;
-      setPendingImg(null);
-    } else if (content) {
-      r = await submitText(content, { note: note || undefined, skills: picked ? [picked] : [] });
-      if (!r) {
-        setSubmitMsg({ kind: "err", text: "收下失败了，内容已保留，可以再试一次" });
-        return;
-      }
-    }
-    setDraft("");
-    setIntent("");
-    setPicked(null);
-    setSkillsOpen(false);
-    const parts: string[] = [];
-    if (merged)
-      parts.push("图与文已合成一条收进碎片区 · 文字部分后台自动加工，图片仍原样存、不经模型");
-    else if (img) parts.push("图片已原样收藏 · 不经模型，只按附言与时间查找");
-    else if (r)
-      parts.push(
-        r.duplicate ? "这条文字之前收过了（已定位，未重复新建）" : "文字已收进碎片区 · 后台自动加工中",
-      );
-    // 只有图却挂了 @技能：技能是提示词再加工，纯图片那条根本不入队，不能假装应用了。
-    if (img && !content && picked) parts.push("图片不经模型，再加工技能未应用");
-    setSubmitMsg({
-      kind: !merged && r?.duplicate ? "warn" : "ok",
-      text: parts.join("；"),
-    });
-    setJustId(r?.id ?? null);
-  };
+  }, []);
 
   // 放行/丢弃：先播退场动效（200ms）再落库——动作的被动确认由"卡片滑走 + 计数减少"承载。
   // leaving 类在 commit 后仍保留：LIVE 下 upsert 回执尚未到，此刻解除会让卡片闪回一下。
@@ -648,206 +394,11 @@ export function HomePage({
     // 才能像网页 top 按钮那样钉在列的右下角（与详情页 BackToTop 同构）。
     <div className="relative mx-auto h-full w-full max-w-3xl">
       <div ref={scrollRef} className="flex h-full flex-col gap-5 overflow-y-auto px-6 py-6">
-      <section className="md-elev rounded-2xl bg-card p-5">
-        {/* 待收图片槽：粘贴即见缩略图，可随时撤；点「收进来」才落库（先给用户写附言的机会）。 */}
-        {pendingImg && (
-          <div className="caption-in mb-2 flex items-center gap-2.5 rounded-lg bg-surface-high/40 p-2">
-            <img
-              src={pendingImg.data}
-              alt="待收藏图片的预览"
-              className="h-14 w-14 shrink-0 rounded-md object-cover"
-            />
-            <div className="min-w-0 flex-1 text-xs">
-              <p className="truncate font-medium text-on-surface">
-                图片 · {formatBytes(pendingImg.bytes)}
-                {pendingImg.compressed && " · 已压缩（超过 5MB）"}
-              </p>
-              <p className="mt-0.5 text-hint">原样收藏，不经模型；不写附言的话，日后只能按时间找它。</p>
-            </div>
-            <button
-              className="md-press shrink-0 rounded-full p-1.5 text-hint hover:text-on-surface"
-              onClick={() => setPendingImg(null)}
-              title="不要这张图"
-              aria-label="移除待收藏的图片"
-            >
-              <Icon name="X" size={14} />
-            </button>
-          </div>
-        )}
-        <textarea
-          ref={taRef}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onPaste={onPasteRich}
-          onKeyDown={(e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-              e.preventDefault();
-              send();
-            }
-            if (e.key === "@" && handOffAt(e.currentTarget)) {
-              e.preventDefault();
-              caretPending.current = true;
-              setIntent((v) => (v && !/\s$/.test(v) ? `${v} @` : `${v}@`));
-            }
-          }}
-          rows={3}
-          placeholder="粘贴文本、链接或图片，或直接输入想法…"
-          className="w-full resize-none overflow-y-auto bg-transparent text-sm leading-relaxed outline-none placeholder:text-hint"
-        />
-
-        {/* 动作区（改动1 去「框中框」）：不再套 bg-surface-high/40 子面板——那层 tint 在亮色几乎不可见
-            （你此前已点名 surface 浅底无效），既不是清楚容器也不是干净留白。改由上方一条 border-t 分隔线
-            把「输入」与「动作」分开（两主题都成立），控件直接坐在卡片留白里。 */}
-        <div className="relative mt-2.5 border-t border-outline-variant/60 pt-2.5">
-          {/* 附言 + 收进来（改动 A 续：数据仍与正文分离；视觉从"下划线"改为一枚 filled 色块）。
-              下划线在浅/深两态都太弱、看不出是输入位（你 LIVE 反馈"没有变化"），改成无边框的填充色块：
-              bg-surface-high（浅 239/深 40，满不透明——当初 bg-surface-high/40 在亮色近乎隐形才去掉那层 tint，
-              这次是明确要一个可输入的槽，故用满色而非 40%）。无描边、圆角，读作"卡片上的书写槽"而非第二个描边框。
-              聚焦不改底色（暗色里加深方向易刺眼），只加一圈极淡主色 ring。标签与输入统一 text-sm，消除字号不一致。
-              intent 仍只作 note + @技能载体，绝不并进 content（@token 污染 content_hash 判重与 FTS，见 send 注释）。 */}
-          <div className="flex items-center gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg bg-surface-high px-3 py-1.5 transition-shadow ease-emph focus-within:ring-1 focus-within:ring-primary/40">
-              <span className="shrink-0 text-sm text-hint">附言</span>
-              <input
-                ref={intentRef}
-                value={intent}
-                onChange={(e) => setIntent(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && suggestions.length) {
-                    e.preventDefault();
-                    pickSkill(suggestions[0]);
-                  }
-                }}
-                placeholder="给这条碎片补一句，或输入 @ 指定再加工技能"
-                className="min-w-0 flex-1 bg-transparent text-sm text-on-surface outline-none placeholder:text-hint"
-              />
-            </div>
-            <Button onClick={send} icon="Inbox" className="shrink-0 px-4">
-              收进来
-            </Button>
-          </div>
-
-          {/* 技能入口（改动3-b 渐进披露）：默认只一枚「＋技能」按钮，不占黄金位；点开才铺全部
-              可手动触发技能 chip + 「仅摘要」（清空）。技能是采集后的可选预标（C-1：这里选了不触发，
-              只标「待加工」），故层级低于「收进来」。已选时按钮直接显示技能名，收起态也看得清当前选择。
-              无可手动触发技能时整行不渲染——否则点开只剩一个无意义的「仅摘要」。 */}
-          {pickable.length > 0 && (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <button
-              onClick={() => setSkillsOpen((v) => !v)}
-              aria-expanded={skillsOpen}
-              title={picked ? `已选再加工技能：${picked.name}（点击展开可改）` : "附加再加工技能（可选）"}
-              className={`md-press inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs ${
-                picked
-                  ? "bg-primary/15 font-medium text-primary"
-                  : "text-hint hover:bg-surface-high hover:text-on-surface"
-              }`}
-            >
-              <Icon name="Sparkles" size={12} />
-              {picked ? picked.name : "＋ 技能"}
-              <Icon name="ChevronDown" size={12} className={skillsOpen ? "rotate-180" : ""} />
-            </button>
-            {skillsOpen && (
-              <>
-                <button
-                  onClick={() => {
-                    setPicked(null);
-                    setSkillsOpen(false);
-                  }}
-                  aria-pressed={picked === null}
-                  title="不加附加技能：正文按默认流水线自动摘要"
-                  className={`md-press inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs ${
-                    picked === null
-                      ? "bg-primary/15 font-medium text-primary"
-                      : "text-hint hover:bg-surface-high hover:text-on-surface"
-                  }`}
-                >
-                  <Icon name="AlignLeft" size={12} /> 仅摘要
-                </button>
-                {pickable.map((s) => {
-                  const on = picked?.id === s.id;
-                  return (
-                    <button
-                      key={s.id}
-                      onClick={() => pickSkill(s)}
-                      aria-pressed={on}
-                      title={`附加再加工技能：${s.name}`}
-                      className={`md-press inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs ${
-                        on
-                          ? "bg-primary/15 font-medium text-primary"
-                          : "text-hint hover:bg-surface-high hover:text-on-surface"
-                      }`}
-                    >
-                      <Icon name="Sparkles" size={12} /> {s.name}
-                    </button>
-                  );
-                })}
-              </>
-            )}
-          </div>
-          )}
-
-          {openList.length > 0 && (
-            <ul className="caption-in absolute left-2 right-2 top-full z-20 mt-1 max-h-60 origin-top overflow-y-auto rounded-lg border border-outline-variant bg-card py-1 text-sm shadow-e2">
-              {openList.map((s) => {
-                const on = picked?.id === s.id;
-                return (
-                  <li key={s.id}>
-                    <button
-                      onClick={() => pickSkill(s)}
-                      className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors ease-emph hover:bg-surface-high"
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <Icon
-                          name={on ? "Check" : "Sparkles"}
-                          size={13}
-                          className={on ? "text-primary" : "text-hint"}
-                        />
-                        <span className={`truncate ${on ? "text-primary" : "text-on-surface"}`}>
-                          {s.name}
-                        </span>
-                      </span>
-                      <span className="text-xs text-hint">
-                        {s.trigger === "at" ? "@指令" : "快捷"}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-
-        </div>
-
-        {/* 行内回执条：收进来后的成功/失败就地被动提示（不弹右下角窗）。
-            只在真有回执时占 h-5，空态不留固定高度——否则卡片底部比顶部多一截，上下 padding 不齐。 */}
-        <div className={submitMsg ? "h-5" : ""} aria-live="polite">
-          {submitMsg && (
-            <p
-              key={submitMsg.text}
-              className={`caption-in inline-flex max-w-full items-center gap-1 truncate text-xs ${
-                submitMsg.kind === "ok"
-                  ? "text-success"
-                  : submitMsg.kind === "warn"
-                    ? "text-on-surface-variant"
-                    : "text-error"
-              }`}
-            >
-              <Icon
-                name={
-                  submitMsg.kind === "err"
-                    ? "TriangleAlert"
-                    : submitMsg.kind === "warn"
-                      ? "Info"
-                      : "Check"
-                }
-                size={13}
-              />
-              {submitMsg.text}
-            </p>
-          )}
-        </div>
-      </section>
+      <CaptureComposer
+        paste={paste}
+        onPasteHandled={onPasteHandled}
+        onFragmentCreated={onFragmentCreated}
+      />
 
       {/* 收集框下方一行：左侧「Tips」轮换提示（可关闭，关闭后不再出现，见 readDismissedTips），
           右侧无 key/在途状态徽标。二者语义不同故分开渲染——徽标是诚实状态（P0 文案即契约），

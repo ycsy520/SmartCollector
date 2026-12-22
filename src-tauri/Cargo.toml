@@ -1,6 +1,6 @@
 [package]
 name = "smart-collector"
-version = "0.1.0"
+version = "0.1.1"
 description = "Smart Collector - 桌面端 AI 信息收集工具"
 authors = ["ycsy520"]
 edition = "2021"

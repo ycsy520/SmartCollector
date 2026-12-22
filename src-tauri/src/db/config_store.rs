@@ -25,6 +25,8 @@ fn entries(cfg: &AppConfig) -> Vec<(&'static str, String)> {
         ("image.keep_original", serde_json::to_string(&cfg.keep_original_image).unwrap()),
         ("media.dir", serde_json::to_string(&cfg.media_dir).unwrap()),
         ("app.llm_enabled", serde_json::to_string(&cfg.llm_enabled).unwrap()),
+        ("widget.quick_capture_enabled", serde_json::to_string(&cfg.widget_quick_capture_enabled).unwrap()),
+        ("widget.insight_enabled", serde_json::to_string(&cfg.widget_insight_enabled).unwrap()),
     ]
 }
 
@@ -82,6 +84,16 @@ pub fn load(conn: &Connection) -> Result<AppConfig, AppError> {
         keep_original_image: get_or(&map, "image.keep_original", d.keep_original_image),
         media_dir: get_or(&map, "media.dir", d.media_dir),
         llm_enabled: get_or(&map, "app.llm_enabled", d.llm_enabled),
+        widget_quick_capture_enabled: get_or(
+            &map,
+            "widget.quick_capture_enabled",
+            d.widget_quick_capture_enabled,
+        ),
+        widget_insight_enabled: get_or(
+            &map,
+            "widget.insight_enabled",
+            d.widget_insight_enabled,
+        ),
     })
 }
 
@@ -125,11 +137,16 @@ mod tests {
     fn missing_late_added_scalar_rows_fall_back_to_default() {
         let conn = crate::db::test_conn();
         ensure_defaults(&conn, &AppConfig::default()).unwrap();
-        conn.execute("DELETE FROM config WHERE key IN ('app.paste_shortcut', 'image.keep_original')", [])
-            .unwrap();
+        conn.execute(
+            "DELETE FROM config WHERE key IN ('app.paste_shortcut', 'image.keep_original', 'widget.quick_capture_enabled', 'widget.insight_enabled')",
+            [],
+        )
+        .unwrap();
         let cfg = load(&conn).unwrap();
         assert_eq!(cfg.paste_shortcut, crate::config::DEFAULT_PASTE_SHORTCUT);
         assert!(!cfg.keep_original_image, "缺行应回落 false");
+        assert!(!cfg.widget_quick_capture_enabled, "缺行应回落 false");
+        assert!(!cfg.widget_insight_enabled, "缺行应回落 false");
         // ensure_defaults 再把缺的键补上（老库升级即自愈，无需迁移脚本）
         ensure_defaults(&conn, &AppConfig::default()).unwrap();
         let n: i64 = conn
@@ -155,6 +172,30 @@ mod tests {
         let reloaded = load(&conn).unwrap();
         assert!(!reloaded.llm_enabled);
         assert_eq!(reloaded.llm_primary.model, "keep-me", "关开关绝不清空端点");
+    }
+
+    #[test]
+    fn widget_flags_roundtrip_and_default_off_on_missing_rows() {
+        let conn = crate::db::test_conn();
+        ensure_defaults(&conn, &AppConfig::default()).unwrap();
+        assert!(!load(&conn).unwrap().widget_quick_capture_enabled);
+        assert!(!load(&conn).unwrap().widget_insight_enabled);
+        conn.execute(
+            "DELETE FROM config WHERE key IN ('widget.quick_capture_enabled', 'widget.insight_enabled')",
+            [],
+        )
+        .unwrap();
+        assert!(!load(&conn).unwrap().widget_quick_capture_enabled);
+        assert!(!load(&conn).unwrap().widget_insight_enabled);
+        let mut on = AppConfig::default();
+        on.widget_quick_capture_enabled = true;
+        on.widget_insight_enabled = true;
+        on.llm_primary.model = "keep-me".into();
+        save(&conn, &on).unwrap();
+        let reloaded = load(&conn).unwrap();
+        assert!(reloaded.widget_quick_capture_enabled);
+        assert!(reloaded.widget_insight_enabled);
+        assert_eq!(reloaded.llm_primary.model, "keep-me");
     }
 
     #[test]

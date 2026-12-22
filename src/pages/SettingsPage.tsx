@@ -6,13 +6,21 @@ import type {
   LlmTestResult,
   LlmTestTarget,
   SecretInfo,
+  WidgetVisibility,
 } from "../types/ipc";
 import { testLlmConnection, useSettings } from "../stores/settings";
 import { Button } from "../components/ui/button";
 import { Icon, type IconName } from "../components/ui/icon";
 import { Field, Switch, TextInput } from "../components/ui/form";
 import { formatBytes } from "../lib/media";
-import { isTauri } from "../lib/invoke";
+import {
+  isTauri,
+  restoreWidgetQuickCapture,
+  setWidgetInsightVisible,
+  setWidgetPanelVisible,
+  widgetVisibility,
+} from "../lib/invoke";
+import { onWidgetVisibility } from "../lib/events";
 import { AboutSection } from "../components/AboutSection";
 import { HelpSection } from "../components/HelpSection";
 import { useMediaQuery } from "../hooks/useMediaQuery";
@@ -128,6 +136,162 @@ function ThemeSection() {
       </div>
       <p className="mt-3 text-xs leading-relaxed text-hint">
         仅本机生效（不写入配置数据库，也不参与「保存」）。「随系统」跟随 Windows 深浅色设置实时翻转。
+      </p>
+    </section>
+  );
+}
+
+function WidgetSection({
+  draft,
+  saved,
+  onPatch,
+}: {
+  draft: ConfigDTO;
+  saved: ConfigDTO;
+  onPatch: (patch: Partial<ConfigDTO>) => void;
+}) {
+  const [busy, setBusy] = useState<"panel" | "insight" | "restore" | null>(null);
+  const [visibility, setVisibility] = useState<WidgetVisibility>({
+    panel: false,
+    insight: false,
+    quickCaptureSuspended: false,
+  });
+
+  // 可见性不是配置值：球点击、Esc、提交成功收起都会改窗口。先订阅再取现值，避免旧查询覆盖新事件。
+  useEffect(() => {
+    if (!isTauri()) return;
+    let alive = true;
+    let revision = 0;
+    let stop: (() => void) | undefined;
+    const refresh = async () => {
+      const current = ++revision;
+      try {
+        const value = await widgetVisibility();
+        if (alive && current === revision) setVisibility(value);
+      } catch (e) {
+        if (alive) toast(`读取挂件状态失败：${e instanceof Error ? e.message : String(e)}`, "error");
+      }
+    };
+    const subscribe = async () => {
+      try {
+        stop = await onWidgetVisibility((value) => {
+          if (!alive) return;
+          revision += 1;
+          setVisibility(value);
+        });
+        if (!alive) {
+          stop();
+          return;
+        }
+      } catch (e) {
+        if (alive) toast(`监听挂件状态失败：${e instanceof Error ? e.message : String(e)}`, "error");
+      }
+      await refresh();
+      if (alive) window.addEventListener("focus", refresh);
+    };
+    void subscribe();
+    return () => {
+      alive = false;
+      revision += 1;
+      stop?.();
+      window.removeEventListener("focus", refresh);
+    };
+  }, []);
+
+  const toggleVisible = async (target: "panel" | "insight", next: boolean) => {
+    setBusy(target);
+    try {
+      if (target === "panel") await setWidgetPanelVisible(next);
+      else await setWidgetInsightVisible(next);
+      setVisibility(await widgetVisibility());
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setBusy(null);
+    }
+  };
+  const restoreQuickCapture = async () => {
+    setBusy("restore");
+    try {
+      await restoreWidgetQuickCapture();
+      setVisibility(await widgetVisibility());
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <section className="md-elev rounded-2xl bg-card p-5">
+      <h2 className="mb-3 text-xs font-semibold text-hint">桌面挂件</h2>
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-sm text-on-surface">快录悬浮球</p>
+          <p className="mt-1 text-xs leading-relaxed text-hint">
+            左键读一次剪贴板填草稿，确认后才收进缓冲区；右键可立即收集、显示主窗口、停用本次运行或长期停用。
+          </p>
+        </div>
+        <Switch
+          checked={draft.widgetQuickCaptureEnabled}
+          onChange={(v) => onPatch({ widgetQuickCaptureEnabled: v })}
+        />
+      </div>
+      {visibility.quickCaptureSuspended && (
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-outline-variant/60 pt-4">
+          <span className="mr-auto text-xs text-on-surface-variant">
+            本次运行已临时停用，配置未改动，重启后恢复
+          </span>
+          <Button
+            variant="outlined"
+            size="sm"
+            disabled={!isTauri() || busy !== null}
+            onClick={() => void restoreQuickCapture()}
+          >
+            立即恢复
+          </Button>
+        </div>
+      )}
+      <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-outline-variant/60 pt-4">
+        <span className="mr-auto text-xs text-on-surface-variant">
+          快录面板跟随悬浮球，无需单独开关 · {visibility.panel ? "已显示" : "已隐藏"}
+        </span>
+        <Button
+          variant="outlined"
+          size="sm"
+          disabled={!isTauri() || !saved.widgetQuickCaptureEnabled || busy !== null}
+          onClick={() => void toggleVisible("panel", !visibility.panel)}
+        >
+          {visibility.panel ? "隐藏面板" : "显示面板"}
+        </Button>
+      </div>
+      <div className="mt-4 flex items-start justify-between gap-4 border-t border-outline-variant/60 pt-4">
+        <div className="min-w-0">
+          <p className="text-sm text-on-surface">桌面信息卡</p>
+          <p className="mt-1 text-xs leading-relaxed text-hint">
+            从本地归档随机回看一条，可手动换内容或固定到前方；不自动轮播，也不读取剪贴板。
+          </p>
+        </div>
+        <Switch
+          checked={draft.widgetInsightEnabled}
+          onChange={(v) => onPatch({ widgetInsightEnabled: v })}
+        />
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <span className="mr-auto text-xs text-on-surface-variant">
+          信息卡 · {visibility.insight ? "已显示" : "已隐藏"}
+        </span>
+        <Button
+          variant="outlined"
+          size="sm"
+          disabled={!isTauri() || !saved.widgetInsightEnabled || busy !== null}
+          onClick={() => void toggleVisible("insight", !visibility.insight)}
+        >
+          {visibility.insight ? "隐藏信息卡" : "显示信息卡"}
+        </Button>
+      </div>
+      <p className="mt-3 text-xs leading-relaxed text-hint">
+        两个开关保存后立即生效；关闭会销毁对应窗口及未提交草稿，不会删除已收内容或模型配置。
+        隐藏（Esc / 标题栏 × / 上面的按钮）只收起窗口：草稿与尺寸保留，可随时再显示。
       </p>
     </section>
   );
@@ -390,7 +554,7 @@ const GROUP_FIELDS: Record<GroupId, (keyof ConfigDTO)[]> = {
   llm: ["llmEnabled", "llmPrimary", "llmFallback", "llmEmbedding", "agentRetry", "agentAutoRetry"],
   tools: [],
   usage: [],
-  system: ["autostart", "pasteShortcut", "keepOriginalImage", "mediaDirCustom"],
+  system: ["autostart", "pasteShortcut", "keepOriginalImage", "mediaDirCustom", "widgetQuickCaptureEnabled", "widgetInsightEnabled"],
   help: [],
   about: [],
 };
@@ -409,6 +573,7 @@ const SEARCH_INDEX: { term: string; group: GroupId; anchor: string }[] = [
   { term: "习惯 · 周回顾 · 火花回路", group: "tools", anchor: "set-habits" },
   { term: "token 用量 · 单价 · 估算金额", group: "usage", anchor: "set-usage" },
   { term: "开机自动启动 · 剪贴板收集 · 加速键", group: "system", anchor: "set-system" },
+  { term: "桌面挂件 · 悬浮球 · 快录面板 · 信息卡 · 显示 · 关闭", group: "system", anchor: "set-widgets" },
   { term: "图片 · 保留原图 · 压缩 · media 目录占用 · 存放目录 · 存储 · 自定义路径", group: "system", anchor: "set-media" },
   { term: "帮助 · 从零上手 · 快捷键 · 三层去向 · 隐私边界 · 常见问题", group: "help", anchor: "set-help" },
   { term: "版本 · 检查更新 · 仓库地址", group: "about", anchor: "set-about" },
@@ -417,6 +582,27 @@ const SEARCH_INDEX: { term: string; group: GroupId; anchor: string }[] = [
 // 二级导航换成侧列的宽度：再窄就退回顶部 Chip 行，把横向余量全留给内容列。
 // 800（全局 minWidth）时三列会把内容压到 488px，装不下"供应商 + Base URL + 测试连接"一行。
 const SIDE_QUERY = "(min-width: 1024px)";
+
+const RUNTIME_CONFIG_KEYS = new Set<keyof ConfigDTO>([
+  "apiKeys",
+  "pasteShortcutError",
+  "mediaDir",
+  "mediaUsageBytes",
+  "mediaImageCount",
+]);
+
+function mergeExternalConfig(draft: ConfigDTO, previous: ConfigDTO, next: ConfigDTO): ConfigDTO {
+  const merged = { ...draft } as Record<string, unknown>;
+  for (const key of Object.keys(next) as (keyof ConfigDTO)[]) {
+    if (
+      RUNTIME_CONFIG_KEYS.has(key) ||
+      JSON.stringify(draft[key]) === JSON.stringify(previous[key])
+    ) {
+      merged[key] = next[key];
+    }
+  }
+  return merged as unknown as ConfigDTO;
+}
 
 function SettingsForm() {
   const saved = useSettings((s) => s.config);
@@ -456,6 +642,13 @@ function SettingsForm() {
       mediaImageCount: undefined,
     });
   const dirty = stripKeys(draft) !== stripKeys(saved) || Object.keys(secrets).length > 0;
+  const savedRef = useRef(saved);
+  // 外部配置变化只覆盖本地未修改的字段；运行期现值始终跟随，未保存草稿不会被整页清空。
+  useEffect(() => {
+    const previous = savedRef.current;
+    savedRef.current = saved;
+    setDraft((current) => mergeExternalConfig(current, previous, saved));
+  }, [saved]);
 
   const save = async () => {
     const errs = validateDraft(draft);
@@ -935,6 +1128,14 @@ function SettingsForm() {
                   （输入框粘贴，或托盘菜单「收集剪贴板」）才读取一次。
                 </p>
               </section>
+
+              <div id="set-widgets" className={`mt-4 ${anchorCls("set-widgets")}`}>
+                <WidgetSection
+                  draft={draft}
+                  saved={saved}
+                  onPatch={(patch) => setDraft((current) => ({ ...current, ...patch }))}
+                />
+              </div>
 
               <div id="set-media" className={`mt-4 ${anchorCls("set-media")}`}>
                 <section className="md-elev rounded-2xl bg-card p-5">

@@ -20,7 +20,7 @@ use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
 /// 显示并聚焦主窗口（单实例二次启动、托盘、全局快捷键共用）。
-fn show_main(app: &AppHandle) {
+pub(crate) fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -35,7 +35,13 @@ fn collect_clipboard(app: &AppHandle) {
     use tauri::Emitter;
     let state = app.state::<state::AppState>();
     let Ok(conn) = state.db.get() else { return };
-    let text = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok());
+    let text = match clip::read_text().into_collection() {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("[smart-collector] 托盘收集失败：{error}");
+            return;
+        }
+    };
     if let Ok(dto::fragment::ClipboardOutcome::Collected(o)) =
         commands::fragment::submit_clipboard_impl(&conn, text.as_deref())
     {
@@ -53,8 +59,11 @@ fn collect_clipboard(app: &AppHandle) {
 pub(crate) fn summon_with_clipboard_draft(app: &AppHandle) {
     use tauri::Emitter;
     show_main(app);
-    let text = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok());
-    let _ = app.emit(events::CLIPBOARD_DRAFT, events::ClipboardDraft { text });
+    let (text, read_error) = clip::read_text().into_draft();
+    let _ = app.emit(
+        events::CLIPBOARD_DRAFT,
+        events::ClipboardDraft { text, read_error },
+    );
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -77,10 +86,18 @@ pub fn run() {
         // 键位语义仅此一条：开窗口另有托盘双击/任务栏，不再独占一枚"只唤窗"的系统级全局键。
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .on_window_event(|window, event| {
-            // 关闭主窗口 = 隐藏到托盘（进程与后台 worker 继续），而非退出。
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+            }
+            if matches!(event, WindowEvent::Focused(true))
+                && services::widget::is_widget_window(window.label())
+            {
+                services::widget::ensure_native_styles(window);
+                services::widget::emit_ready(window);
+            }
+            if matches!(event, WindowEvent::Moved(_)) && window.label() == "widget-ball" {
+                services::widget::reposition_panel_after_ball_move(window.app_handle());
             }
         })
         .setup(|app| {
@@ -149,6 +166,9 @@ pub fn run() {
                 eprintln!("[smart-collector] {e}");
             }
 
+            // v2 桌面挂件：按用户保存的开关创建；默认全关，无后台剪贴板监听。
+            services::widget::start(&handle);
+
             // 系统托盘：右键菜单「收集剪贴板 / 显示主窗口 / 退出」。第一项是用户主动收集入口。
             let collect = MenuItem::with_id(app, "collect", "收集剪贴板", true, None::<&str>)?;
             let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
@@ -205,6 +225,16 @@ pub fn run() {
             commands::settings::get_config,
             commands::settings::update_config,
             commands::settings::test_llm_config,
+            commands::widget::open_quick_capture,
+            commands::widget::set_widget_panel_visible,
+            commands::widget::set_widget_insight_visible,
+            commands::widget::set_insight_pinned,
+            commands::widget::restore_widget_quick_capture,
+            commands::widget::widget_visibility,
+            commands::widget::show_widget_notice,
+            commands::widget::send_widget_receipt,
+            commands::widget::show_widget_menu,
+            commands::widget::widget_ready,
             commands::curation::list_skills,
             commands::curation::save_skill,
             commands::curation::delete_skill,
@@ -214,10 +244,9 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, event| {
-            // 退出前无额外清理：DB 走 WAL + 连接池随进程析构关闭；worker 线程随 main 退出。
+        .run(|app, event| {
             if let RunEvent::Exit = event {
-                // no-op（保留分支以便后续接入优雅关闭钩子）
+                services::widget::destroy_all(app);
             }
         });
 }
